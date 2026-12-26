@@ -1,5 +1,5 @@
 from django.shortcuts import render
-from django.shortcuts import render_to_response
+#from django.shortcuts import render_to_response
 
 # Create your views here.
 from django.http import HttpResponse
@@ -9,23 +9,24 @@ from django.views import generic
 
 from django.utils import timezone
 
-from .models import Trip, Clients, Review, Gallery, Calendar, ReportEntry,ClientReportEntry
-from .models import OurTours, Guide, Transaction, Contact, GuideVacation, FoundUs
+from .models import Trip, Clients, Review, Gallery, Calendar, ReportEntry,ClientReportEntry, Location, Instruction
+from .models import OurTours, Guide, Transaction, Contact, GuideVacation, FoundUs, HomePageText, PageText, InPageText
 
+import os
 from .tour_emails import tour_emails 
 import datetime
 from django.template.loader import render_to_string
 
-
+from django.contrib.auth.models import Group
+from django.contrib.auth.models import User
 
 from django.shortcuts import get_object_or_404, redirect
 from django.http import HttpResponseRedirect
 from django.urls import reverse
 
-from .forms import BookingForm, ContactForm, ReviewForm, ReportForm, PaymentForm
-
+from .forms import BookingForm, ContactForm, ReviewForm, ReportForm, PdfGuideForm #, PaymentForm
+from django import forms
 from django.contrib.auth.decorators import login_required
-
 
 import stripe
 
@@ -41,6 +42,14 @@ from threading import Thread, activeCount
 from django.db.models import Q
 
 from .decorators import check_recaptcha
+from .decorators import group_required, group_required_in_date
+from django.http.response import JsonResponse, HttpResponse
+
+from django.views.decorators.csrf import csrf_exempt # new
+from django.views.generic.base import TemplateView
+
+from django.templatetags.static import static
+
 # Get an instance of a logger
 logger = logging.getLogger(__name__)
 
@@ -62,7 +71,11 @@ def home(request):
     """
     Show home page
     """
+    lan = 'heb'
     #return render(request, 'tour/index.html', {'page_title':'home'})
+    page_text = HomePageText(request,lan=lan)
+    #print(page_text)
+    print(page_text.title)
 
     OurToursQuery = OurTours.objects.filter(confirm=True).order_by('order')
     reviewesQuery = Review.objects.filter(confirm=True).order_by('-create_date')[:5]
@@ -73,7 +86,9 @@ def home(request):
     meta_key_heb = "סיור קיימברידג' קימברידג' קמברידג' אנגליה מחוץ ללונדון  "
     meta_key_en  = "Cambridge hebrew Guided tours"
     meta_key     = meta_key_heb + meta_key_en
-    return render(request, 'tour/index.html', {'page_title':"Cambridge In Hebrew טיול בקיימברידג", 
+    return render(request, 'tour/index.html', { 'lan':lan,
+                                                'page_title':"Cambridge In Hebrew טיול בקיימברידג", 
+                                               'page_text':page_text,
                                                'meta_des':meta_des,
                                                'meta_key':meta_key,
                                                'ourTours':OurToursQuery,
@@ -112,7 +127,19 @@ def gallery(request):
                                                  'meta_des':meta_des,
                                                  'meta_key':meta_key,
                                                  'images':galleryQuery})
-
+#@login_required
+#@group_required_in_date('independence_tour')      
+#def PaidPdfTour(request):
+#    """
+#    Show Paid PDF page
+#    """
+#    print(f'Static dir: {settings.STATICFILES_DIRS}')
+#    file_path = os.path.join(settings.STATICFILES_DIRS, 'independence_paid.pdf')
+#    print(f'file_path = {file_path}')
+#    #file_path = '/Users/owner/cambridge/tours/static/tour/pdf/independence_tour_paid.pdf'
+#    with open(file_path, 'rb') as pdf_file:
+#           response = HttpResponse(pdf_file.read(), content_type='application/pdf')
+#           return response
 
 def reviewes(request):
     """
@@ -127,8 +154,8 @@ def reviewes(request):
     reviewesQuery = Review.objects.filter(confirm=True).order_by('-create_date')
     return render(request, 'tour/reviewes.html', {'page_title':'ממליצים עלינו', 
                                                    'meta_des':meta_des,
-                                                 'meta_key':meta_key,
-                                                  'reviewes':reviewesQuery})
+                                                   'meta_key':meta_key,
+                                                   'reviewes':reviewesQuery})
 
     
 def create_new_trip_client(*args):
@@ -138,13 +165,19 @@ def create_new_trip_client(*args):
     date         = [int(x) for x in trip_date.split("-")]
     dateClass    = datetime.date(date[0],date[1],date[2])
     tripQuerySet = Trip.get_event(dateClass, trip_abc_name)
-    guide        = get_object_or_404(Guide, user_name='yaelr')
+    # guide        = get_object_or_404(Guide, user_name='yaelg')
+    # location     = get_object_or_404(Location, title='Fitzwilliam')
     ourTour      = get_object_or_404(OurTours, trip_abc_name = trip_abc_name)
     foundUsPointer      = get_object_or_404(FoundUs, pk = foundUs)
+    
+    guide       = Guide.get_default()
+    location    = Location.get_default()
+    instruction = Instruction.get_default()
 
     # If need a new trip
     if (len(tripQuerySet)==0):
-        trip = Trip(trip_text='', trip_date=dateClass, trip_time=trip_time, guide=guide, ourTour=ourTour)
+        trip = Trip(trip_text='', trip_date=dateClass, trip_time=trip_time, guide=guide, ourTour=ourTour, location=location, instruction=instruction)
+        #trip = Trip(trip_text='', trip_date=dateClass, trip_time=trip_time, ourTour=ourTour,)
         trip.save()
     # Repeat to solve the time format in the email    
     tripQuerySet = Trip.get_event(dateClass, trip_abc_name)    
@@ -164,6 +197,20 @@ def send_succes_email(request,client):
     children    = (client.number_of_children > 0)
     more_to_pay = (client.total_payment-client.pre_paid)
     dayHeb      = hebdict[client.trip.trip_date.strftime('%a')]
+    # Solve the double confirmation emails, by first check the client status  
+    if client.status == 'a':
+        return
+    # Update the client status
+    client.status = 'a'
+    # if a new trip was created then update the status to 'new' from 'pending'
+    if client.trip.status == 'p':
+        client.trip.status='n'
+        client.trip.save()
+    client.save()
+    if (client.trip.guide):
+        email_guide = client.trip.guide.email
+    else:
+        email_guide = ''
     try:
         msg_html = render_to_string('emails/email_success.html', { 
                                                                   'client':client, 
@@ -173,7 +220,7 @@ def send_succes_email(request,client):
                                                                   'NotFree':NotFree})
 
         emailTitle = "סיור בקיימברידג' - אישור הזמנה"
-        emailSuccess = tour_emails.send_email(msg_html=msg_html, msg_plain=msg_plain, to=[client.email], title=emailTitle, cc=settings.CC_EMAIL)
+        emailSuccess = tour_emails.send_email(msg_html=msg_html, msg_plain=msg_plain, to=[client.email,email_guide], title=emailTitle, cc=settings.CC_EMAIL)
     except:
         print('Got an error... sending email...')
     #print(f'Debug {emailSuccess}')
@@ -191,46 +238,11 @@ def send_succes_email(request,client):
                                                       'more_to_pay':more_to_pay, 
                                                       'day_in_hebrew':dayHeb
                                                       })
-            
-def payment(request):
-    form = PaymentForm(request.POST)
-    print('Debug')
-    if request.method == 'POST':
-        print('Debug1')
-
-        title, trip_date, trip_time, trip_abc_name, first_name, last_name, phone, email, number_adults, number_child, deposit, paymentSum, confirm_use, send_emails, foundUs, text = form.get_data() 
-        stripe.api_key = settings.STRIPE_SECRET_KEY
-        deposit = int(deposit)
-        try:
-            token  = request.POST['stripeToken']
-            charge = stripe.Charge.create(
-                amount=deposit*100,
-                currency='gbp',
-                description='Advance payment',
-                source=token,
-                receipt_email = email
-            )
-        except stripe.error.CardError as e:
-            messages.info(request, "Your card has been declined.")
-            return render(request, 'tour/failure.html', {'title':'failure', 'page_title':'failure'})
-        
-        # We made a payment, greaty lat's create trip and client
-        client = create_new_trip_client(title, trip_date, trip_time, trip_abc_name, first_name, last_name, phone, email, number_adults, number_child, deposit, paymentSum, confirm_use, send_emails, foundUs ,text)
-               
-        transaction = Transaction(client=client,
-                            token=token, 
-                            charge_id = charge.id,
-                            amount=client.pre_paid,
-                            success=True)
-            # save the transcation (otherwise doesn't exist)
-        transaction.save()
-        return send_succes_email(request, client)
-
-    return render(request, 'tour/failure.html', {'title':'failure payment end', 'page_title':'failure'})
-    
 
 def tour_details(request, trip_abc_name='Classic'):
-    
+    '''
+    Show the details of a specific tour
+    '''
     ourTours = get_object_or_404(OurTours, trip_abc_name=trip_abc_name)
 
     meta_des_heb = "סיורים בקיימברידג' אנגליה"
@@ -241,156 +253,178 @@ def tour_details(request, trip_abc_name='Classic'):
     meta_key     = meta_key_heb + meta_key_en
     print_child = (ourTours.priceChild) > 0
     NotFree = (ourTours.price != 0)
+    # If the tour has a private page
+    if ourTours.has_private_page:
+        return pdfGuide(request,trip_abc_name )
+
+
+
+
     return render(request, 'tour/tour_details.html', {'page_title':ourTours.title,
                                                    'meta_des':meta_des,
                                                    'meta_key':meta_key,
                                                    'print_child':print_child,
                                                    'ourTour':ourTours,
                                                    'NotFree':NotFree})
+
     
 def bookTourToday(request, trip_abc_name ):
      today = datetime.date.today()
      return bookTour(request,today.year, today.month, trip_abc_name )
+           
+'''
+class SuccessView(TemplateView):
+    template_name = 'tour/success.html'
+'''
 
-# def update_transaction(request):
-#     if request.method == 'POST':
-        
-#         client =  request.POST['client']
-#         create_date =  request.POST['create_date']
-#         token =  request.POST['token']
-#         amount =  request.POST['amount']
-#         charge_id =  request.POST['charge_id']
-#         success =  request.POST['success']
-#         print(client)
-#         print(create_date)
-#         print(charge_id)
-#         print(success)
-            
-            
-#         message = 'update successful'
-#     return HttpResponse(message)    
-#     #return  redirect('tour:about')
+'''
+class CancelledView(TemplateView):
+    template_name = 'tour/cancelled.html'
+'''
 
-# def checkout(request):
-#     stripe.api_key = settings.STRIPE_SECRET_KEY
-#     session = stripe.checkout.Session.create(
-#         payment_method_types=['card'],
-#         line_items=[{
-#             'price': 'price_1HKiSf2eZvKYlo2CxjF9qwbr',
-#             'quantity': 1,
-#         }],
-#         mode='subscription',
-#         success_url='https://example.com/success?session_id={CHECKOUT_SESSION_ID}',
-#         cancel_url='https://example.com/cancel',
-#     )
-#     meta_des_heb = "סיורים בקיימברידג תשלום על סיור  "
-#     meta_des_en  = "cambridge in hebrew payment"
-#     meta_des = meta_des_heb + meta_des_en
-#     meta_key_heb = "תשלום "
-#     meta_key_en  = "payment "
-#     meta_key     = meta_key_heb + meta_key_en
+@csrf_exempt
+def stripe_config(request):
+    if request.method == 'GET':
+        stripe_config = {'publicKey': settings.STRIPE_PUBLISHABLE_KEY}
+        return JsonResponse(stripe_config, safe=False)
 
-
-#     # # stripe payment intent
-#     # stripe.api_key = settings.STRIPE_SECRET_KEY
-#     # customer = stripe.Customer.create()
-
+@csrf_exempt
+def stripe_webhook(request):
     
-#     # intent = stripe.PaymentIntent.create(
-#     #     amount=1099,
-#     #     currency='gbp',
-#     #     customer=customer['id'],
-#     #     metadata={
-#     #         'Name':'Noam',
-#     #         'Date':'23-01-1977',
-#     #         'email':'noam.gati@gmail.com',
-#     #     }
-#     #     )
+    stripe.api_key = settings.STRIPE_SECRET_KEY
+    endpoint_secret = settings.STRIPE_ENDPOINT_SECRET
+    payload = request.body
+    sig_header = request.META['HTTP_STRIPE_SIGNATURE']
+    #print(f'payload= {payload}')
+    event = None
 
-#     return render(request, 'tour/checkout.html', {'title':'payment', 'page_title' : 'תשלום עבור סיור',
-#                                                   'meta_des':meta_des,
-#                                                   'meta_key':meta_key,                         
-#                                                  'stripe_public_key':settings.STRIPE_PUBLISHABLE_KEY,
-#                                                   'session': session, 
-#                                                 #   'intentId': intent.id,
-                                                 
-#                                                  })
+    try:
+        event = stripe.Webhook.construct_event(
+            payload, sig_header, endpoint_secret
+        )
+    except ValueError as e:
+        # Invalid payload
+        return HttpResponse(status=400)
+    except stripe.error.SignatureVerificationError as e:
+        # Invalid signature
+        return HttpResponse(status=400)
 
+    # Handle the checkout.session.completed event
+    if event['type'] == 'checkout.session.completed':
+        #print("Payment was successful.")
+        client = get_object_or_404(Clients, pk=event['data']['object']['client_reference_id'])
+        transaction = Transaction(client=client,
+                            token=event['data']['object']['id'], 
+                            charge_id = event['data']['object']['id'],
+                            amount=client.pre_paid,
+                            success=True)
+            # save the transcation (otherwise doesn't exist)
+        transaction.save()
+        
+        # TODO: run some custom code here
+
+    return HttpResponse(status=200)
+
+
+@csrf_exempt
+def create_checkout_session(request, client_id, deposit):
+    if request.method == 'GET':
+        domain_url      = settings.DOMAIN_URL
+        stripe.api_key  = settings.STRIPE_SECRET_KEY
+        try:
+            # Create new Checkout Session for the order
+            # Other optional params include:
+            # [billing_address_collection] - to display billing address details on the page
+            # [customer] - if you have an existing Stripe Customer ID
+            # [payment_intent_data] - capture the payment later
+            # [customer_email] - prefill the email input in the form
+            # For full details see https://stripe.com/docs/api/checkout/sessions/create
+
+            # ?session_id={CHECKOUT_SESSION_ID} means the redirect will have the session ID set as a query param
+            checkout_session = stripe.checkout.Session.create(
+                #success_url=domain_url + 'success?session_id={CHECKOUT_SESSION_ID}',
+                success_url=domain_url + f'success/{client_id}',
+                cancel_url=domain_url  + f'failure/{client_id}',
+                #billing_address_collection= None,
+                payment_method_types=['card'],
+                client_reference_id=client_id,
+                mode='payment',
+                line_items=[
+                    {
+                        'name': 'trip-deposit',
+                        'quantity': 1,
+                        'currency': 'gbp',
+                        'amount': deposit*100,
+                        'images':['https://cambridgeinhebrew.com/media/Gallery/2018/12/Cambridge_Kings_college.jpg'],
+                    }
+                
+                ],
+                #metadata={'trip_date': '67-35-20', 'time': '23', 'text': '23'}
+            )
+            return JsonResponse({'sessionId': checkout_session['id']})
+        except Exception as e:
+            return JsonResponse({'error': str(e)})
 
 def bookTour(request,pYear=1977, pMonth=1, trip_abc_name='Classic' ):
     if request.method == 'POST':
         # Create a form instance and populate it with data from the request (binding):
         form = BookingForm(request.POST)
         # Check if the form is valid:
+        
+        
         if form.is_valid():
             # process the data in form.cleaned_data as required (here we just write it to the model due_back field)
-            #book_inst.due_back = form.cleaned_data['renewal_date']
-           # Get all infortamtion from form
+            # book_inst.due_back = form.cleaned_data['renewal_date']
+            # Get all infortamtion from form
             title, trip_date, trip_time, trip_abc_name, first_name, last_name, phone, email, number_adults, number_child, deposit, paymentSum, confirm_use, send_emails, foundUs ,text  = form.get_data()
-           
+            #form.save()
             # If it is  a free tour, no need to go to payment
             ourTours = get_object_or_404(OurTours, trip_abc_name=trip_abc_name)
+            client = create_new_trip_client(title, trip_date, trip_time, trip_abc_name, first_name, last_name, phone, email, number_adults, number_child, deposit, paymentSum, confirm_use, send_emails, foundUs ,text)
+            # If it is pay as you go then send email success
             if (ourTours.price==0):
-                client = create_new_trip_client(title, trip_date, trip_time, trip_abc_name, first_name, last_name, phone, email, number_adults, number_child, deposit, paymentSum, confirm_use, send_emails, foundUs ,text)
+                # For free tour override the deposit as it wasn't paid
+                client.pre_paid = 0
+                client.save()
                 return send_succes_email(request, client)
-            meta_des_heb = "סיורים בקיימברידג תשלום על סיור  "
-            meta_des_en  = "cambridge in hebrew payment"
-            meta_des = meta_des_heb + meta_des_en
-            meta_key_heb = "תשלום "
-            meta_key_en  = "payment "
-            meta_key     = meta_key_heb + meta_key_en
+            # go to payment page
+            return render(request, 'tour/payment.html', {'client_id':client.id, 'deposit':deposit})
+        else:
+            [year,month,day]         = [int(x) for x in form.cleaned_data['trip_date'].split("-")]
+            trip_abc_name=form.cleaned_data['trip_type']
+    else:
+        year=pYear
+        month=pMonth
 
-            form = PaymentForm(initial={       'title':title,
-                                               'trip_date':trip_date,
-                                               'trip_time':trip_time,
-                                               'trip_type':trip_abc_name,
-                                               'first_name':first_name,
-                                               'last_name':last_name,
-                                               'phone':phone,
-                                               'email':email,
-                                               'number_adults':number_adults,
-                                               'number_child':number_child,
-                                               
-                                               'confirm_use': confirm_use, 
-                                               'send_emails': send_emails,
-                                               'foundUs'   : foundUs,
-                                               'text'       : text,
-                                               'deposit':deposit,
-                                               'paymentSum':paymentSum})
-
-            return render(request, 'tour/payment.html', {'title':title, 'page_title' : 'תשלום עבור סיור',
-                                                  'meta_des':meta_des,
-                                                  'meta_key':meta_key,
-                                                  'form':form,
-                                                 'tripdate': trip_date, 
-                                                 'triptime': trip_time, 
-                                                 'price':paymentSum, 
-                                                 'deposit':deposit, 
-                                                 'stripe_public_key':settings.STRIPE_PUBLISHABLE_KEY,
-                                                 })
-           
-    newCalendar= Calendar(request=request, year=pYear,  month=pMonth , view=trip_abc_name)
-    # If this is a POST request then process the Form data
-    # Bring the trip name in hebrew from db
+        # If this is a POST request then process the Form data
+        # Bring the trip name in hebrew from db
     TripTypeQuery = OurTours.objects.filter(trip_abc_name=trip_abc_name)
     
     if (len(TripTypeQuery)>0):
         ourTours    = TripTypeQuery[0]
         NotFree     = (ourTours.price != 0)
         title       = ourTours.title
-        deposit     = ourTours.deposit
+        # Force deposit to 30 as this is the minimum, for free tour it will be fixed once the form is returned.
+        deposit     = 30
         price       = ourTours.price
         priceChild  = ourTours.priceChild
+        ChildAge    = ourTours.ChildAge
         print_child = ourTours.priceChild > 0
     else:
-        title   = ''
-        deposit = 0
-        price =  0
-        priceChild =  0
+        title       = ''
+        deposit     = 0
+        price       = 0
+        priceChild  = 0
+        ChildAge    = 0
         print_child = 0
         NotFree     = True
+        
+    if request.method != 'POST':
 
-    form = BookingForm(initial={'title':title, 'trip_type':trip_abc_name,  'price':price, 'priceChild':priceChild, 'deposit':deposit})
+        form = BookingForm(initial={'title':title, 'trip_type':trip_abc_name,  'price':price, 'priceChild':priceChild, 'deposit':deposit,'ChildAge':ChildAge})
+
+    
+    newCalendar= Calendar(request=request, year=year,  month=month , view=trip_abc_name)
 
     pageTitle=  'הזמנת ' +  title 
     meta_des_heb = "הזמנת סיור בקיימברידג בעברית  "
@@ -405,10 +439,66 @@ def bookTour(request,pYear=1977, pMonth=1, trip_abc_name='Classic' ):
                                                  'form': form, 
                                                  'price':price, 
                                                  'priceChild':priceChild, 
+                                                 'ChildAge':ChildAge, 
                                                  'deposit':deposit, 
                                                  'print_child': print_child,
                                                  'newCalendar':newCalendar,
                                                  'NotFree':NotFree})
+
+
+def pdfGuide(request,trip_abc_name):
+    if request.method == 'POST':
+        form = PdfGuideForm(request.POST)
+
+        if form.is_valid():
+            if True:
+
+                # process the data in form.cleaned_data as required (here we just write it to the model due_back field)
+                # book_inst.due_back = form.cleaned_data['renewal_date']
+                # Get all infortamtion from form
+                first_name, last_name,  email, last_day, payment,offer, tour_name, copun = form.get_data()
+
+                client = Clients(trip=None,first_name=first_name,last_name=last_name, other_payment=True, phone_number=0, email=email, number_of_people=0, 
+                     number_of_children=last_day, pre_paid = offer, total_payment = payment, confirm_use = False, send_emails = True, text = tour_name, foundUs = None)
+           
+                client.save()  
+                # If it is a free tour, send an email thank you with the pdf file.
+                if payment == 0:
+                    return email_pdf(request, client, payment, last_day)
+                # Payment is needed.
+                
+                else:
+                    discount_payment = payment 
+                    if copun == 'CIH30':
+
+                        discount_payment = int(payment * .7)
+                        client.total_payment = discount_payment
+                        client.admin_comment = "Copun was used"
+                        client.save()  
+
+                    return render(request, 'tour/payment.html', {'client_id':client.id, 'deposit':discount_payment})       
+    else:
+        ourTours = get_object_or_404(OurTours, trip_abc_name=trip_abc_name)
+        form = PdfGuideForm(initial={'last_day':ourTours.ChildAge, 'payment':ourTours.price, 'offer':ourTours.priceChild,'tour_name':ourTours.trip_abc_name, 'copun':''}  ) 
+        
+        meta_des_heb = "קיימברידג בעברית הורד מדריך  "
+        meta_des_en  = "pdf guide Cambridge in Hebrew"
+        meta_des = meta_des_heb + meta_des_en
+        meta_key_heb = meta_des_heb
+        meta_key_en  = "pdf guide cambridge hebrew "
+        meta_key     = meta_key_heb + meta_key_en 
+
+        if ourTours.price!=0:
+            form.fields['copun'].widget = forms.TextInput(attrs={'placeholder':'קוד קופון'})
+
+        return render(request, f'tour/{trip_abc_name}.html', {'title':'PDF GUIDE', 
+                                                 'page_title' : "מדריך לקיימברידג' ", 
+                                                  'meta_des':meta_des,
+                                                  'form':form,
+                                                  'last_day':ourTours.ChildAge,
+                                                  'payment':ourTours.deposit,
+                                                  'meta_key':meta_key})
+
 
 @check_recaptcha
 def contactUs(request ):
@@ -416,23 +506,29 @@ def contactUs(request ):
         # Create a form instance and populate it with data from the request (binding):
         form = ContactForm(request.POST)
         # Check if the form is valid:
-        if form.is_valid() and request.recaptcha_is_valid:
+        if form.is_valid():
+            if request.recaptcha_is_valid:
             
-            # process the data in form.cleaned_data as required (here we just write it to the model due_back field)
-            #book_inst.due_back = form.cleaned_data['renewal_date']
-           # Get all infortamtion from form
-            first_name, last_name,  email, text = form.get_data()
+                # process the data in form.cleaned_data as required (here we just write it to the model due_back field)
+                # book_inst.due_back = form.cleaned_data['renewal_date']
+                # Get all infortamtion from form
+                first_name, last_name,  email, text = form.get_data()
             
-            contact = Contact(first_name=first_name, last_name = last_name, email = email, text = text)
-            contact.save()
-            try:
-                msg_html = render_to_string('emails/email_contact.html', {'first_name':first_name,'last_name':last_name, 'email':email, 'id': contact.id, 'text':text})
-                msg_plain = str(contact.id) + "מישהו יצר קשר פניה "
-                emailTitle = "מישהו יצר קשר"
-                emailSuccess = tour_emails.send_email(msg_html=msg_html, msg_plain=msg_plain, to=settings.BCC_EMAIL, title=emailTitle, cc=[])
-            except:
-                print('Got an error...')
-            # Save contact here
+                contact = Contact(first_name=first_name, last_name = last_name, email = email, text = text)
+                contact.save()
+                try:
+                    msg_html = render_to_string('emails/email_contact.html', {'first_name':first_name,'last_name':last_name, 'email':email, 'id': contact.id, 'text':text})
+                    msg_plain = str(contact.id) + "מישהו יצר קשר פניה "
+                    emailTitle = "מישהו יצר קשר"
+                    emailSuccess = tour_emails.send_email(msg_html=msg_html, msg_plain=msg_plain, to=settings.BCC_EMAIL, title=emailTitle, cc=[])
+                except:
+                    print('Got an error...')
+                page_title = 'נחזור אלייך בהקדם'
+                message_id = contact.id
+            else:
+                page_title = 'לצערנו ההודעה זוהתה כספם ולא נשמרה במערכת!!!! - נסו שנית'
+                message_id = 0
+                # Save contact here
             meta_des_heb = "קיימברידג בעברית צור קשר  "
             meta_des_en  = "contact Cambridge in Hebrew"
             meta_des = meta_des_heb + meta_des_en
@@ -442,9 +538,9 @@ def contactUs(request ):
             return render(request, 'tour/contact_saved.html', {'title':'contact', 
                                                                'meta_des':meta_des,
                                                                'meta_key':meta_key,
-                                                               'page_title':'נחזור אלייך בהקדם', 
+                                                               'page_title':page_title, 
                                                                
-                                                               'id': contact.id})
+                                                               'id': message_id})
 
     # If this is a GET (or any other method) create the default form.
     # TODO, Double check date as avialable one, or already has a trip on that day. 
@@ -460,7 +556,7 @@ def contactUs(request ):
                                                  'page_title' : 'צור קשר', 
                                                   'meta_des':meta_des,
                                                   'meta_key':meta_key,
-                                                  'public_captcha': settings.GOOGLE_RECAPTCHA_PUBLIC_KEY,
+                                                  'reCAPTCHA_site_key': settings.GOOGLE_RECAPTCHA_PUBLIC_KEY,
                                                   'form': form})
 
 def GiveReview(request ):
@@ -508,7 +604,7 @@ def GiveReview(request ):
                                                      'meta_key':meta_key,
                                                      'form': form})
 
-
+'''
 def success (request):
     meta_des_heb = "ההרשמה הסתיימה בהצלחה  "
     meta_des_en  = "Booking confirmed"
@@ -521,8 +617,159 @@ def success (request):
                                                 'meta_key':meta_key,
                                                 'page_title':'ההרשמה הצליחה'})
 
+'''
 
-def failure (request):
+def success (request,pk):
+    client = get_object_or_404(Clients, pk=pk)
+    if not client.other_payment:
+        return send_succes_email(request, client)
+    else:
+        # Create new user
+        if client.status == 'a':
+            return
+        # Update the client status
+        client.status = 'a'
+        client.save()
+        return create_new_user(request, client)
+
+
+def create_new_user(request, client):
+        today = datetime.date.today()
+
+        final_day = today + datetime.timedelta(days=client.number_of_children)
+        last_object = User.objects.latest('id')
+        last_id = last_object.id
+        username = f'{client.first_name}_{last_id+1}'
+        password = '1234'
+        user = User.objects.create_user(username=username, email=client.email, password=password, first_name=final_day.strftime("%Y-%m-%d"))
+
+        tour_group = Group.objects.get(name=client.text) 
+        tour_group.user_set.add(user)
+        tour_group.save()
+    
+        return email_new_user(request=request, client=client,  username=username, password=password, final_day=final_day.strftime("%d-%m-%Y"),link=f'{settings.DOMAIN_URL}blog/{client.text}')
+
+def email_new_user(request, client, username, password,final_day,link ):
+    '''
+    A new user has booked a pdf tour, this function creates a pdf reciept and send an email with the passord and confirmation
+    '''
+
+    title = "קיימברידג' בעברית- תודה שבחרתם בנו"
+ 
+    transactionArray = []
+                       
+    tType = 'Card / אשראי'
+                  
+    tranEntry = TransactionEntry(   payment_type   = tType,
+                                    payment_date   = datetime.datetime.now(),
+                                    payment_amount = client.total_payment ,
+                                    payment_id     = client.id )  
+                    
+    transactionArray.append(tranEntry)
+                # create sum 
+    tranEntry = TransactionEntry(payment_type   = 'סיכום',
+                                                 payment_date   = datetime.datetime.now(),
+                                                 payment_amount = client.total_payment ,
+                                                 payment_id     = client.id  )
+   
+    # Ready to create invoice
+    params = {
+        'report'   : transactionArray,
+        'sum'      : tranEntry, 
+        'client'   : client,
+        'request'  : request
+    }
+    # Check if need to send the pdf    
+    file_name='Cambridge_in_hebrew_invoice_' + str(client.id)  + '.pdf'
+    file = Render.render_to_file('pdf/client.html', file_name, params)
+
+
+    msg_html = render_to_string('emails/email_new_user.html', { 
+                                                                  'first_name':client.first_name, 
+                                                                  'username':username, 
+                                                                  'pass':password,
+                                                                  'final_day':final_day,
+                                                                  'link':link
+                                                                  })
+    msg_plain = 'תודה שהזמנתם דרכנו סיור'
+
+    emailTitle = "סיור בקיימברידג' - אישור הזמנה"
+    tour_emails.send_email_msg_pdf( to=[client.email, settings.EMAIL_GMAIL_YAEL],
+                                                msg_html=msg_html, 
+                                                msg_plain=msg_plain, 
+                                                file=file, 
+                                                file_name=file_name, 
+                                                cc=[], 
+                                                title=title)
+
+
+    meta_des_heb = "סיורים בקיימברידג' אנגליה - ההרשמה לסיור הסתיימה בהצלחה  "
+    meta_des_en  = ""
+    meta_des = meta_des_heb + meta_des_en
+    meta_key_heb = "הרשמה הצלחה "
+    meta_key_en  = " "
+    meta_key     = meta_key_heb + meta_key_en
+    #print(trip)
+    return render(request,'tour/success_ind_tour.html', {'title':'תשלום הצליח', 'page_title':'ההרשמה הסתיימה בהצלחה', 
+                                                      'meta_des':  meta_des,
+                                                      'meta_key':  meta_key,
+                                                      'client':    client,
+                                                      'username':username, 
+                                                      'password':password,
+                                                      'final_day':final_day,
+                                                      'link':link
+                                                      })
+
+def email_pdf(request,client, payment, last_day):
+
+    msg_html = render_to_string('emails/email_pdf_user.html', { 
+                                                                  'first_name':client.first_name, 
+                                                                  'payment':client.pre_paid,
+                                                                  'last_day':last_day,
+                                                                  'link_free':f'{settings.DOMAIN_URL}blog/indtour_free',
+                                                                  'link':f'{settings.DOMAIN_URL}tour_details/indtour',
+                                                                  })
+
+    msg_plain = 'תודה שהזמנתם דרכנו סיור'
+    emailTitle = "המשך המסע שלך בקיימברידג'"
+    title = "המשך המסע שלך בקיימברידג'"
+
+    meta_des_heb = "סיורים בקיימברידג' אנגליה - ההרשמה לסיור הסתיימה בהצלחה  "
+    meta_des_en  = ""
+    meta_des = meta_des_heb + meta_des_en
+    meta_key_heb = "הרשמה הצלחה "
+    meta_key_en  = " "
+    meta_key     = meta_key_heb + meta_key_en
+    tour_emails.send_email( to=[client.email, settings.EMAIL_GMAIL_YAEL],
+                                                msg_html=msg_html, 
+                                                msg_plain=msg_plain, 
+                          #                      file=file, 
+                           #                     file_name=static_pdf_path, 
+                                                cc=[], 
+                                                title=title)
+    return render(request,'tour/success_pdf_tour.html', {'title':'הרישןם הצליח', 'page_title':'ההרשמה הסתיימה בהצלחה', 
+                                                      'meta_des':  meta_des,
+                                                      'meta_key':  meta_key,
+                                                      'first_name':    client.first_name,
+                                                      'payment':client.pre_paid,
+                                                      'last_day':last_day,
+                                                      'link':f'{settings.DOMAIN_URL}tour_details/indtour',
+                                                      'link_free':f'{settings.DOMAIN_URL}blog/indtour_free'
+                                                      })
+
+def failure (request,pk):
+    client = get_object_or_404(Clients, pk=pk)
+    client.status = 'b'
+    client.admin_comment = 'Payment failed'
+    client.save()
+    if not client.other_payment:
+        # if a new trip was created then update the status to 'new' from 'pending'
+        if client.trip.status == 'p':
+            client.trip.status='b'
+
+            client.trip.save()
+    
+
     meta_des_heb = "ההרשמה נכשלה  "
     meta_des_en  = "Booking failed"
     meta_des = meta_des_heb + meta_des_en
@@ -530,6 +777,7 @@ def failure (request):
     meta_key_en  = "booking failed Cambridge hebrew "
     meta_key     = meta_key_heb + meta_key_en 
     return render(request, 'tour/failure.html', {'title':'faiure',
+                                                'client_id':pk,
                                                 'meta_des':meta_des,
                                                 'meta_key':meta_key,
                                                 'page_title':'ההרשמה נכשלה'})
@@ -576,7 +824,7 @@ def reportView(request):
             sum_commision = 0
             if (foundUs != None):
                 for trip in tripQuerey: 
-                    if trip.trip_date.month >= start_month and trip.trip_date.month <= end_month:
+                    if trip.trip_date.month >= int(start_month) and trip.trip_date.month <= int(end_month):
                         continue
                     for client in trip.clients_set.all():
                         if client.foundUs == foundUs:
@@ -757,7 +1005,7 @@ def tripView(request):
                                                      'report': tripQuerey,
                                                      'filter_check_guide': check_guide
                                                      })
-                
+          
 def tripPdf(request, pk):
     '''
     This function generate a pdf document  - there is a problem with the name in hebrew...
@@ -782,7 +1030,8 @@ def privacy(request):
                                                      'meta_des':'מדיניות פרטיות ',
                                                      'meta_key':'מדיניות פרטיות'
                                                      })
-    
+@login_required
+@group_required('Guides')
 def tasks(request):
     today           = datetime.date.today()
     new_tours =  Trip.objects.filter(
@@ -809,6 +1058,9 @@ def tasks(request):
             vac_end_date__gte = today
             ).order_by('vac_start_date')
          
+    instruction = Instruction.objects.all()
+    location = Location.objects.all()
+    guide = Guide.objects.all()
     return render(request, 'tour/tasks.html', {'title':'Tasks',
                                                      'page_title' : 'משימות',
                                                      'meta_des':'קיימברידג בעברית משימות',
@@ -819,20 +1071,43 @@ def tasks(request):
                                                      'new_contact':new_contact,
                                                      'new_review':new_review,
                                                      'next_tours':next_tours,
-                                                     'next_vacations':next_vacations
+                                                     'next_vacations':next_vacations,
+                                                     'instruction':instruction,
+                                                     'location':location,
+                                                     'guide':guide
                                                      
                                                      })
 
+def get_obj(Object,pk):
+    if pk == 0:
+        obj = None
+    else :
+        return(get_object_or_404(Object, pk=pk))
 
-def tour_confirm(request, pk):
+
+def tour_confirm(request, pk, loc, ins, guide_id):
     '''
     This function change trip status to confirm
     '''
     tours_query =  Trip.objects.filter(id  = pk)
+       
     if (len(tours_query)>0):
         tour = tours_query[0]
+        tour.location    = get_obj(Location,loc)
+        tour.instruction = get_obj(Instruction,ins)
+        tour.guide       = get_obj(Guide,guide_id)
         tour.status = 'a'
         tour.save()
+
+    clientQuerey = tour.clients_set.all()
+    emailTitle = "סיור בקיימברידג' - נקודת מפגש ופרטי מדריך "
+    emailType = 'emails/email_update.html'  
+    for client in clientQuerey:
+        # Check client status confirmed
+        if client.status == 'a':    
+            tour_emails.send_email_again(request=request, emailTitle=emailTitle, client=client, emailType=emailType)
+     
+
     return  redirect('tour:tasks')
 
 # This class is used in the report.html
@@ -842,10 +1117,6 @@ class TransactionEntry:
         self.payment_date      = payment_date
         self.payment_amount    = payment_amount
         self.payment_id        = payment_id
-
-    
-
-
 
 def tour_complete(request, pk):
     '''
@@ -931,7 +1202,6 @@ def tour_complete(request, pk):
                 file_name='Cambridge_in_hebrew_invoice_' + str(client.id)  + '.pdf'
                 file = Render.render_to_file('pdf/client.html', file_name, params)
 
-
                 
                 tour_emails.send_email_msg_pdf( to=[client.email, settings.EMAIL_GMAIL_YAEL],
                                                 msg_html=msg_html, 
@@ -982,7 +1252,6 @@ def contact_confirm(request, pk):
     contact.save()
     return  redirect('tour:tasks')
 
-
 def review_confirm(request, pk):
     review_query = Review.objects.filter(id  = pk)
     if (len(review_query)>0):
@@ -990,7 +1259,6 @@ def review_confirm(request, pk):
         review.confirm = True
         review.save()
     return  redirect('tour:tasks')
-
 
 def CanMakeIt(request, pk ):
     return CanMakeItFuncion(request, pk, True )

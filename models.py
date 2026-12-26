@@ -15,12 +15,21 @@ TRIP_DAYS = (
     ('All', 'כל יום'), 
 )
 
+SUPPORTED_LANG = (
+
+    ('heb', 'עברית'),
+    ('en', 'English'),
+)
+
+
 STATUS_TRIP = (
     ('n', 'New'),
     ('a', 'Confirmed'),
     ('b', 'Canceled'),
     ('d', 'Done'),
     ('e', 'Completed'),
+    ('p', 'Payment Pending'),
+
 )
 
 hebmonthdic = {'Jan': 'ינואר', 'Feb' : 'פברואר' , 'Mar' : 'מרץ', 'Apr': 'אפריל' , 'May' : 'מאי' , 'Jun' : 'יוני' , 'Jul' : 'יולי' , 'Aug' : 'אוגוסט' , 'Sep' : 'ספטמבר' , 'Oct' : 'אוקטובר' , 'Nov' : 'נובמבר' , 'Dec' : 'דצמבר' }
@@ -31,15 +40,26 @@ class Guide(models.Model):
     first_name_en      = models.CharField(max_length=20, default="")
     last_name          = models.CharField(max_length=20, default="")
     user_name          = models.CharField(max_length=20, default="")
+    gender_female      = models.BooleanField(default=True)
     phone              = models.CharField(max_length=20, default="")
     email              = models.EmailField(blank=True, default="")
     image              = models.ImageField(blank = True, null = True, upload_to = 'Guide/%Y/%m/')
     order              = models.IntegerField(default=0)
     general_info       = models.TextField(max_length=600)
     confirm            = models.BooleanField(default=True)
+    default            = models.BooleanField(default=False)
 
     def __str__(self):
         return self.user_name
+
+    @staticmethod
+    def get_default():
+        obj = Guide.objects.filter(default=True)
+        if (len(obj)==0):
+            return None
+        else:
+            return obj[0]
+
 
 class Guide_Background(models.Model):
     question       = models.TextField(max_length=600)
@@ -57,6 +77,37 @@ class Review(models.Model):
     create_date      = models.DateTimeField(default=timezone.now)
     confirm          = models.BooleanField(default=False)
     
+
+class PageText(models.Model):
+   
+    page       = models.CharField(max_length=20)
+    
+    language   = models.CharField(
+        max_length=20,
+        choices=SUPPORTED_LANG,
+        default='heb',
+    )
+
+    def __str__(self):
+        return str(self.page + ': ' + self.language)
+
+    @staticmethod
+    def get_page_by_title_and_lan(page, lan):
+        return  PageText.objects.filter(page=page, language=lan)[0]
+
+
+class InPageText(models.Model):
+    title                   = models.CharField(max_length=200)
+    text_html_style         = models.BooleanField(default=False)
+    text                    = models.TextField(max_length=1000)
+    pageText               = models.ForeignKey(PageText,    on_delete=models.SET_NULL, blank=True, null=True)
+    order           = models.IntegerField(default=0)
+    
+    class Meta:
+        ordering = ['order']
+        
+
+
 class OurTours(models.Model):
 
     title              = models.CharField(max_length=200)
@@ -70,6 +121,8 @@ class OurTours(models.Model):
     duration           = models.TextField(max_length=200)
     price              = models.IntegerField(default=0)
     priceChild         = models.IntegerField(default=0)
+    ChildAge           = models.IntegerField(default=12)
+
     deposit            = models.IntegerField(default=0)
     img                = models.ImageField(blank = True, null = True, upload_to = 'Tours/%Y/%m/')
     confirm            = models.BooleanField(default=False)
@@ -77,6 +130,12 @@ class OurTours(models.Model):
     trip_abc_name     = models.CharField(max_length=20,default='Classic')
 
     order              = models.IntegerField(default=0)
+
+    base_payment       = models.IntegerField(default=40)
+
+    has_private_page   = models.BooleanField(default=False)  
+
+
 
     def __str__(self):
         return self.trip_abc_name
@@ -115,8 +174,44 @@ class FoundUs(models.Model):
     title                   = models.CharField(max_length=200)
     precentage              = models.IntegerField(default=0, blank=True, null=True)
 
+
     def __str__(self):
         return self.title 
+
+class Location(models.Model):
+    title                   = models.CharField(max_length=200)
+    text_html_style         = models.BooleanField(default=False)
+    text                    = models.TextField(max_length=1000)
+    default                 = models.BooleanField(default=False)
+
+    def __str__(self):
+        return self.title 
+    
+    @staticmethod
+    def get_default():
+        obj = Location.objects.filter(default=True)
+        if (len(obj)==0):
+            return None
+        else:
+            return obj[0]
+
+class Instruction(models.Model):
+    title                   = models.CharField(max_length=200)
+    text_html_style         = models.BooleanField(default=False)
+    text                    = models.TextField(max_length=2000)
+    default                 = models.BooleanField(default=False)
+
+    def __str__(self):
+        return self.title 
+
+    @staticmethod
+    def get_default():
+        obj = Instruction.objects.filter(default=True)
+        if (len(obj)==0):
+            return None
+        else:
+            return obj[0]
+
 
 class Trip(models.Model):
     '''
@@ -127,14 +222,19 @@ class Trip(models.Model):
     trip_date   = models.DateField('Tour date')
     trip_time   = models.TimeField('Tour time')
     create_date = models.DateTimeField(default=timezone.now)
-    
+    expense     = models.IntegerField(default=0)
+    expense_des = models.CharField(max_length=200, blank=True)
+
+
     guide              = models.ForeignKey(Guide,    on_delete=models.SET_NULL, blank=True, null=True)
     ourTour            = models.ForeignKey(OurTours, on_delete=models.SET_NULL, blank=True, null=True)
+    location           = models.ForeignKey(Location,on_delete=models.SET_NULL, blank=True, null=True)
+    instruction        = models.ForeignKey(Instruction,on_delete=models.SET_NULL, blank=True, null=True)
     
     status = models.CharField(
             max_length=1, 
             choices=STATUS_TRIP,
-            default='n',
+            default='p',
             )
     total_payment      = models.IntegerField(default=0, blank=True, null=True)
     def __str__(self):
@@ -161,6 +261,8 @@ class Trip(models.Model):
         clientQuerey = self.clients_set.all()
         # Scan all clients, in the futrue need to scan the invoice
         reportEntry.trip_id         = self.id
+        reportEntry.other_expense   = self.expense
+        reportEntry.other_expense_des  = self.expense_des
         for client in clientQuerey:
             if client.status != 'a':
                 continue
@@ -183,7 +285,8 @@ class Trip(models.Model):
             reportEntry.total_guide_exp = reportEntry.calc_guide_payment(
                                                                     adult     = reportEntry.total_people,
                                                                     children  = reportEntry.total_children,
-                                                                    ourTour   = self.ourTour)
+                                                                    ourTour   = self.ourTour,
+                                                                    )
             # how much we earend
             reportEntry.total_neto      = reportEntry.total_gross - reportEntry.other_expense - reportEntry.total_guide_exp
             # Now that we know how much the guide earn we can calculate home amount he needs to return
@@ -194,10 +297,8 @@ class Trip(models.Model):
         return reportEntry
         
         
-        
     @staticmethod
     def get_event(date,trip_abc_name):
-        trip_abc_name
         ourTour = get_object_or_404(OurTours, trip_abc_name=trip_abc_name)
 
         return Trip.objects.filter(
@@ -218,10 +319,11 @@ class Clients(models.Model):
     ('a', 'Confirmed'),
     ('b', 'Canceled'),
     ('c', 'Canceled and refund'),
+    ('p', 'Payment Pending'),
+    
     )
-    
-    
-    trip             = models.ForeignKey(Trip, on_delete=models.CASCADE)
+        
+    trip             = models.ForeignKey(Trip, on_delete=models.CASCADE,  null=True)
     first_name       = models.CharField(max_length=200)
     last_name        = models.CharField(max_length=200)
     phone_number     = models.CharField(max_length=20) 
@@ -236,18 +338,21 @@ class Clients(models.Model):
     status             = models.CharField(
                                         max_length=1,
                                         choices=STATUS_CLIENT,
-                                        default='a',
+                                        default='p',
                                         )
 
     foundUs             = models.ForeignKey(FoundUs,    on_delete=models.SET_NULL, blank=True, null=True)
     text                = models.TextField(max_length=600, blank=True)
     admin_comment       = models.TextField(max_length=120, blank=True)
+    other_payment       = models.BooleanField(default=False)  
+
     
     #create_date      = models.DateTimeField('date create')
     
     def __str__(self):
-        return self.first_name
-    
+        return str(self.id)
+
+
 # create a transaction
 class Transaction(models.Model):
     client            =  models.ForeignKey(Clients, on_delete=models.CASCADE)
@@ -258,7 +363,7 @@ class Transaction(models.Model):
     success           =  models.BooleanField(default=True)
     
     def __str__(self):
-        return str(self.client_id)
+        return str(self.client.pk)
 
   
                 
@@ -309,6 +414,7 @@ class ReportEntry:
         self.total_gross     = 0
         self.total_guide_exp = 0
         self.other_expense   = 0
+        self.other_expense_des   = ""
         self.guide_payback   = 0
         self.total_neto      = 0
         
@@ -332,12 +438,12 @@ class ReportEntry:
             # if more than 2 peole than we have extra to add
             extraPeople     = (totalPeople-2) if totalPeople > 2 else 0
             # Base amount 40 + 5 Pound per person
-            return (40 + 5 * extraPeople)
-        # It is a free tour, guide ge 50% with minimum of 40
+            return (ourTour.base_payment + 5 * extraPeople)
         
+        # If it is a free tour, the guide gets 50% with minimum of ourTour.base_payment
         else:
-            if (self.total_gross < 80):
-                return 40
+            if (self.total_gross < (ourTour.base_payment << 1)):
+                return ourTour.base_payment
             else:
                 return self.total_gross/2.0
             
@@ -352,9 +458,41 @@ class ReportEntry:
         self.total_gross       += reportEntry.total_gross
         self.guide_payback     += reportEntry.guide_payback   
         self.total_guide_exp   += reportEntry.total_guide_exp
+        self.other_expense     += reportEntry.other_expense
         self.total_neto        += reportEntry.total_neto
         return self
         
+
+class HomePageText:
+    def __init__(self, request, lan):
+        pageText = PageText.get_page_by_title_and_lan(page='home',lan=lan)
+        self.title =  self.get_text(pageText, 'home_title') 
+        self.phrase1 = self.get_text(pageText,'home_phrase1')
+        self.phrase2 = self.get_text(pageText,'home_phrase2')
+        self.phrase3 = self.get_text(pageText,'home_phrase3')
+        self.star1 = self.get_text(pageText,'home_star1')
+        self.star2 = self.get_text(pageText,'home_star2')
+        self.star3 = self.get_text(pageText,'home_star3')
+        self.star4 = self.get_text(pageText,'home_star4')
+        self.star5 = self.get_text(pageText,'home_star5')
+        self.star6 = self.get_text(pageText,'home_star6')
+        
+        self.ourTours = self.get_text(pageText,'home_ourtours')
+        self.button_blog = self.get_text(pageText,'home_button_blog')
+        self.button_review = self.get_text(pageText,'home_button_review')
+        self.from_blog = self.get_text(pageText,'home_from_blog')
+        self.who_can_do_it = self.get_text(pageText,'home_who_can_do_it')
+        self.review = self.get_text(pageText,'home_review')
+        self.details_and_review = self.get_text(pageText,'home_details_and_review')
+
+    def get_text(self, pageText, title):
+        #print(title)
+        return(pageText.inpagetext_set.filter(title=title)[0].text)
+        #return get_object_or_404(InPageText, title=title).text
+
+    def __str__(self):
+        return(','.join([self.title,self.phrase1,self.phrase2,self.star1,self.star2,self.star3,self.star4,self.star5,self.star6,self.ourTours]))
+
 
 class Calendar:
     
@@ -395,7 +533,7 @@ class Calendar:
         #Start from previous month
         dayCount = LastDayInPrevMonth.day - daydict[firstDayOfMonth.strftime("%a")] + 2
         _month =   LastDayInPrevMonth.month
-        _year  =   1977
+        _year  =   LastDayInPrevMonth.year
         
         for i in range (1,43):
             # Moving to current month
@@ -409,8 +547,8 @@ class Calendar:
                 monthCount = 'nextMonth'
                 dayCount =1
                 _month =   self.nextMonth
-                _year  =   1977
-            
+                _year  =   LastDayInPrevMonth.year
+           
             dayInMonth = datetime.date(_year, _month, dayCount)
                 
             dayInCalendar.append(DayInCalendar(request=request, dateInCalendar=dayInMonth, today= today, view=view))
@@ -507,15 +645,17 @@ class DayInCalendar:
                 # Now that we know trip is in the right dates, check if it run every day or on a prticular day
                 if (tripAvailabilty.ava_select_day != 'All' and tripAvailabilty.ava_select_day != dateInCalendar.strftime('%a') ):
                     continue
-
-                canceled = False
                 
+                # Set the default value, if looking on tommorow allow only if it before 16:00, or there is a trip exit
+                canceled = True if dateInCalendar == today_check else False
 
                 # Guide on holiday there is no tour on this day
                 for vac in guideVacationQuery:                     
                     if ((vac.vac_cancel_all) or (vac.ourTour != None and vac.ourTour.trip_abc_name == view)):
                         canceled = True
                         break
+
+
                 if (canceled):
                     #print("Skip this tour no guides")
                     continue
@@ -529,20 +669,19 @@ class DayInCalendar:
                                                 trip_time__second  = tripAvailabilty.ava_time.second
                                                 
                                                 )
-                # Set the default value, if looking on tommorow allow only if it before 16:00, or there is a trip exit
-                canceled = True if dateInCalendar == today_check else False
 
                 for trip in tripQuery:
 
                     # We found a trip let's check if it is a different one.
-                    if (trip.get_status_display  != 'Canceled' and trip.ourTour.trip_abc_name != view):
+                    
+
+                    if (trip.get_status_display()  != 'Canceled' and trip.ourTour.trip_abc_name != view):
                         canceled = True
                         break
                     
-                    # If it is after 16:00 - if trip exist then allow to book it
-                    if (trip.get_status_display  != 'Canceled' and trip.ourTour.trip_abc_name == view):
+                    # This is a new tour, so we flag that we need at least two people, or beeter to say amonut above 60
+                    if (trip.get_status_display()  != 'Canceled' and trip.ourTour.trip_abc_name == view):
                         min_adults = '1'
-                        canceled = False
                         break
 
                 if (canceled):
